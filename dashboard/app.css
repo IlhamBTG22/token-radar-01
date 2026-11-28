@@ -82,6 +82,7 @@ button, input, select { font: inherit; color: inherit; }
 .lede h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.2; letter-spacing: -0.01em; }
 .lede p { margin: 0; color: var(--muted); max-width: 62ch; }
 .lede p b { color: var(--ink); }
+.lede p.lede-sum { margin-top: 8px; font-size: 13px; }
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .fact {
   background: var(--panel);
@@ -210,6 +211,8 @@ td.num, th.num { text-align: right; }
 .model tbody tr { cursor: default; }
 .model tbody tr:hover { background: transparent; }
 .model .note { padding: 0 var(--pad) 14px; }
+.sector-wrap { max-height: 340px; overflow-y: auto; }
+.sector-wrap thead th { position: sticky; top: 0; }
 
 /* Detail dialog */
 dialog.detail {
@@ -249,6 +252,7 @@ dialog.detail::backdrop { background: rgba(2, 6, 12, 0.72); }
 .steps li { margin-bottom: 12px; }
 .steps li b { display: block; font-weight: 600; }
 .steps .cost { color: var(--muted); font-size: 13px; }
+.plan-total { margin: 0 0 12px; }
 .warn {
   background: #2b1d08;
   border: 1px solid #57410a;

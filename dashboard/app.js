@@ -45,10 +45,12 @@
 
   // The model recomputed from the row's own figures: TVL x the category's
   // calibrated multiple x the growth multiplier x the maturity multiplier.
+  // An unlisted age takes the snapshot's median age, as the model does.
   function impliedOf(row, model) {
     var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
     var growthMult = 1 + (growth / 100) * model.growth_weight;
-    var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
+    var unknownAge = DATA.unknown_age_days === null || DATA.unknown_age_days === undefined ? model.unknown_age_days : DATA.unknown_age_days;
+    var age = row.age_days === null || row.age_days === undefined ? unknownAge : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
     return Math.max(1, Math.round(row.tvl_usd * row.sector_multiple * growthMult * maturity));
   }
@@ -143,6 +145,9 @@
   }
 
   function lede() {
+    var total = DATA.rows.reduce(function (s, r) { return s + r.implied_value_usd; }, 0);
+    var sorted = DATA.rows.map(function (r) { return r.implied_value_usd; }).sort(function (a, b) { return a - b; });
+    var medianValue = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', { text: DATA.watchlist_size + ' watchlist protocols, ranked by implied value' }),
@@ -152,6 +157,13 @@
           ' of TVL and no token on record. The early radar adds ',
           el('b', { text: String(DATA.early_size) }),
           ' more pre-token protocols the watchlist leaves out. Implied value is a model calibrated from the market, not a promise — and never a claim that a token will launch.'
+        ),
+        el('p', { class: 'lede-sum' },
+          'The board\'s implied values total ',
+          el('b', { text: fmtUsd(total) }),
+          '; the median row is ',
+          el('b', { text: fmtUsd(medianValue) }),
+          '.'
         )
       ),
       el('div', { class: 'facts' },
@@ -290,13 +302,16 @@
   function modelPanel() {
     var m = DATA.model;
     var cal = DATA.calibration;
-    var top = cal.sectors.slice(0, 10);
-    var calRows = top.map(function (s) {
+    var maxMult = cal.sectors.reduce(function (mx, s) { return Math.max(mx, s.multiple); }, 0.0001);
+    var calRows = cal.sectors.map(function (s) {
       return el('tr', null,
         el('td', { text: s.category }),
         el('td', { class: 'num', text: String(s.n) }),
         el('td', { class: 'num', text: s.raw_median === null ? 'n/a' : 'x' + s.raw_median.toFixed(3) }),
-        el('td', { class: 'num', text: 'x' + s.multiple.toFixed(3) })
+        el('td', null, el('div', { class: 'implied' },
+          el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(2, Math.round((s.multiple / maxMult) * 100)) + '%' })),
+          el('span', { class: 'num', text: 'x' + s.multiple.toFixed(3) })
+        ))
       );
     });
     return el('section', { class: 'panel model' },
@@ -305,10 +320,10 @@
       el('div', { class: 'formula' },
         'implied = round( tvl_usd x sector_multiple x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') )'
       ),
-      el('p', { class: 'sub', text: 'Sector multiple: the median mcap/TVL of the token-trading protocols in the same category, shrunk toward the global median of x' + cal.global_median.toFixed(3) + ' (prior weight ' + m.shrink_prior + ') and clamped to [' + m.multiple_floor + ', ' + m.multiple_cap + ']. A category with no trading protocol takes the global median. Age is the time since the protocol was first listed; an unlisted age uses ' + m.unknown_age_days + ' days. Wrapped, staked and bridged products of tokens that already trade are kept out of the ranking entirely.' }),
-      el('div', { class: 'table-wrap' },
+      el('p', { class: 'sub', text: 'Sector multiple: the median mcap/TVL of the token-trading protocols in the same category, shrunk geometrically (in log space) toward the global median of x' + cal.global_median.toFixed(3) + ' with prior weight ' + m.shrink_prior + ', and clamped to [' + m.multiple_floor + ', ' + m.multiple_cap + ']. Geometric shrinkage means one wild ratio in a thin category moves the multiple by a factor, not by an order of magnitude; a token recorded at zero market cap is dead, not priced, and never enters the calibration. A category with no trading protocol takes the global median. Age is the time since the protocol was first listed; an unlisted age takes the snapshot\'s median age of ' + (DATA.unknown_age_days || m.unknown_age_days) + ' days. Wrapped, staked and bridged products of tokens that already trade are kept out of the ranking entirely.' }),
+      el('div', { class: 'table-wrap sector-wrap' },
         el('table', null,
-          el('caption', { class: 'sub', text: 'Calibrated sector multiples — the ten highest, of ' + cal.sectors.length + ' sectors with trading protocols.' }),
+          el('caption', { class: 'sub', text: 'Calibrated sector multiples — all ' + cal.sectors.length + ' sectors with trading protocols, strongest first.' }),
           el('thead', null, el('tr', null,
             el('th', { scope: 'col', text: 'Sector' }),
             el('th', { scope: 'col', text: 'Trading protocols' }),
@@ -357,6 +372,7 @@
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
+      el('p', { class: 'sub plan-total', text: 'Plan total: $' + row.plan_capital_usd + ' of capital across the steps, held at least ' + row.plan_days + ' days. Rank ' + row.rank + ' of ' + DATA.board_size + ' puts this protocol in the top ' + Math.max(1, Math.ceil((row.rank / DATA.board_size) * 100)) + '% of the board.' }),
       el('ol', { class: 'steps' }, (row.farm_steps || []).map(function (s) {
         var at = s.indexOf(' Cost: ');
         var action = at >= 0 ? s.slice(0, at) : s;
