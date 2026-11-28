@@ -567,6 +567,17 @@ function holdDaysFor(age: number | null): number {
   return 30;
 }
 
+/**
+ * A rough gas estimate for one transaction on a chain, in dollars. Ethereum
+ * mainnet costs an order of magnitude more than the cheap chains; the plan
+ * states the estimate for the chain the position sits on.
+ */
+function gasFor(chain: string): number {
+  if (chain === 'Ethereum') return 12;
+  if (chain === 'Solana' || chain === 'Tron' || chain === 'Binance' || chain === 'Plasma' || chain === 'Hyperliquid L1') return 1;
+  return 3;
+}
+
 /** The category's main action, in the words a farmer can follow. */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
@@ -582,6 +593,17 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield-bearing asset on ${chain} and hold it.`;
   if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy active.`;
   if (c.includes('yield')) return `Deposit $${capital} into ${name}'s main yield vault on ${chain} and keep the shares.`;
+  if (c.includes('basis')) return `Deposit $${capital} of USDC into ${name}'s basis vault on ${chain} and keep the vault shares.`;
+  if (c.includes('btc')) return `Mint or buy $${capital} of ${name}'s Bitcoin-backed asset on ${chain} and hold it in the wallet.`;
+  if (c.includes('farm')) return `Stake $${capital} of the pool asset in ${name}'s main farm on ${chain} and keep the position open.`;
+  if (c.includes('payment')) return `Send one payment of $${capital} through ${name} on ${chain} and keep the receipt.`;
+  if (c.includes('otc')) return `Place one OTC order of $${capital} on ${name} and settle it in full.`;
+  if (c.includes('card')) return `Fund the ${name} card with $${capital} and make one purchase with it.`;
+  if (c.includes('index')) return `Buy $${capital} of ${name}'s index token on ${chain} and hold it.`;
+  if (c.includes('governance')) return `Deposit $${capital} into ${name} on ${chain} and take part in one governance vote or incentive round it runs.`;
+  if (c.includes('liquidity')) return `Deposit $${capital} into a ${name}-managed liquidity position on ${chain} and keep the position open.`;
+  if (c.includes('cedefi')) return `Deposit $${capital} of USDC into ${name} on ${chain} through its own app and keep the balance there.`;
+  if (c === 'chain') return `Bridge $${capital} onto ${chain} through ${name}'s official bridge and make one swap in its app, so the wallet is active on the chain.`;
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
@@ -601,7 +623,74 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
   if (c.includes('rwa')) return `Sell $${small} of the yield asset and buy it back a week later.`;
   if (c.includes('insurance')) return `Buy a second small policy of $${small} from ${name} after two weeks.`;
   if (c.includes('yield')) return `Compound the yield once, $${small}, back into the same ${name} vault on ${chain}.`;
+  if (c.includes('basis')) return `Withdraw $${small} from the basis vault after two weeks and deposit it again, so the wallet shows repeat use.`;
+  if (c.includes('btc')) return `Redeem $${small} of the Bitcoin-backed asset and mint it again a week later.`;
+  if (c.includes('farm')) return `Harvest the farm's rewards once and restake $${small} of them in the same ${name} farm.`;
+  if (c.includes('payment')) return `Send a second payment of $${small} through ${name} a week later.`;
+  if (c.includes('otc')) return `Place a second OTC order of $${small} on ${name} a week later and settle it.`;
+  if (c.includes('card')) return `Make a second purchase of $${small} with the ${name} card a week later.`;
+  if (c.includes('index')) return `Buy another $${small} of the index token on ${chain} a week later.`;
+  if (c.includes('governance')) return `Take part in a second vote or incentive round on ${name} with $${small} at stake.`;
+  if (c.includes('liquidity')) return `Add $${small} to the managed position on ${chain} a week later.`;
+  if (c.includes('cedefi')) return `Deposit another $${small} into ${name} on ${chain} a week later.`;
+  if (c === 'chain') return `Make a second swap of $${small} in ${name}'s app on ${chain} a week later.`;
   return `Make a second deposit of $${small} into ${name} on ${chain} a week later, so the wallet shows repeat use.`;
+}
+
+/** The weekly qualifying action, in the category's own terms. */
+function weeklyActionFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'a small deposit or borrow';
+  if (c.includes('dex') || c.includes('leveraged farm')) return 'a small swap or liquidity add';
+  if (c.includes('bridge')) return 'a small bridge transfer';
+  if (c.includes('staking') || c.includes('restak')) return 'a small stake or restake';
+  if (c.includes('perpetual') || c.includes('derivative')) return 'a small hedged trade';
+  if (c.includes('prediction')) return 'one small market position';
+  if (c.includes('curator') || c.includes('allocator')) return 'a small vault deposit';
+  if (c.includes('stable')) return 'a small mint or redemption';
+  if (c.includes('rwa')) return 'a small buy of the yield asset';
+  if (c.includes('insurance')) return 'a small policy purchase';
+  if (c.includes('yield')) return 'a small vault deposit';
+  if (c.includes('basis')) return 'a small vault deposit';
+  if (c.includes('btc')) return 'a small buy of the Bitcoin-backed asset';
+  if (c.includes('farm')) return 'a small stake in the farm';
+  if (c.includes('payment')) return 'one small payment';
+  if (c.includes('otc')) return 'one small OTC order';
+  if (c.includes('card')) return 'one small card purchase';
+  if (c.includes('index')) return 'a small buy of the index token';
+  if (c.includes('governance')) return 'one vote or incentive round';
+  if (c.includes('liquidity')) return 'a small liquidity deposit';
+  if (c.includes('cedefi')) return 'a small deposit';
+  if (c === 'chain') return 'one swap on the chain';
+  return 'a small deposit';
+}
+
+/** How to unwind the position, in the category's own terms. */
+function unwindFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'repay any borrow first, then withdraw the supplied funds';
+  if (c.includes('dex') || c.includes('leveraged farm')) return 'remove the liquidity and swap back to the asset you started with';
+  if (c.includes('bridge')) return 'bridge the funds back to the chain you started from';
+  if (c.includes('staking') || c.includes('restak')) return 'unstake and wait out any unbonding period before moving the funds';
+  if (c.includes('perpetual') || c.includes('derivative')) return 'close every open position, then withdraw the margin';
+  if (c.includes('prediction')) return 'sell or settle the market positions and withdraw the balance';
+  if (c.includes('curator') || c.includes('allocator')) return 'withdraw the vault shares back to the wallet';
+  if (c.includes('stable')) return 'redeem the stable asset for the collateral behind it';
+  if (c.includes('rwa')) return 'sell the yield asset back through the protocol';
+  if (c.includes('insurance')) return 'let the policy lapse and withdraw any remaining balance';
+  if (c.includes('yield')) return 'withdraw from the yield vault back to the wallet';
+  if (c.includes('basis')) return 'withdraw from the basis vault back to the wallet';
+  if (c.includes('btc')) return 'sell the Bitcoin-backed asset back through the protocol';
+  if (c.includes('farm')) return 'unstake from the farm and claim any pending rewards';
+  if (c.includes('payment')) return 'withdraw any balance left in the account';
+  if (c.includes('otc')) return 'settle or cancel the open orders and withdraw the balance';
+  if (c.includes('card')) return 'spend down or withdraw the card balance';
+  if (c.includes('index')) return 'sell the index token back through the protocol';
+  if (c.includes('governance')) return 'unlock the governance tokens once the lock ends';
+  if (c.includes('liquidity')) return 'withdraw the managed liquidity position back to the wallet';
+  if (c.includes('cedefi')) return 'withdraw the balance back to the wallet';
+  if (c === 'chain') return 'bridge the funds back off the chain';
+  return 'withdraw the position back to the wallet';
 }
 
 /** A seven-day change as signed text, one decimal. */
@@ -645,20 +734,22 @@ function trendStep(p: SnapshotProtocol, capital: number): FarmStep {
 }
 
 /**
- * A protocol's farm plan: eight steps, each an action with a cost and a time.
- * The plan is derived from the protocol's own record (category, chains, TVL,
- * age, seven-day change), never from a hand-written list of names.
+ * A protocol's farm plan: nine steps, each an action with a cost and a time —
+ * set up, enter, show repeat use, stay active weekly, size by the trend,
+ * hold, unwind on a stated condition, claim safely, and keep a log. The plan
+ * is derived from the protocol's own record (category, chains, TVL, age,
+ * seven-day change), never from a hand-written list of names.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
-  const gas = capital >= 150 ? 8 : 4;
+  const gas = gasFor(chain);
   const otherChain = p.chains.length > 1 ? p.chains[1]! : chain;
   return [
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm with, and keep its seed phrase offline, never in a screenshot or a chat.`,
-      cost: 'under $3 of gas for the first transaction',
+      cost: `about $${gas} of gas for the first transaction`,
       time: '5 minutes',
     },
     {
@@ -668,12 +759,14 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
     },
     {
       text: secondActionFor(p, capital, chain),
-      cost: `$${smallText(capital)} of capital and about $2 of gas`,
+      cost: `$${smallText(capital)} of capital and about $${gas} of gas`,
       time: '10 minutes',
     },
     {
-      text: `Make one qualifying action each week on ${chain}, such as a deposit, a borrow, a swap or a vote, and do it on ${otherChain} too when the protocol runs there.`,
-      cost: 'about $2 of gas a week',
+      text: otherChain === chain
+        ? `Make one qualifying action each week on ${chain} — ${weeklyActionFor(p)} — so the wallet stays active on the protocol's only chain.`
+        : `Make one qualifying action each week on ${chain} — ${weeklyActionFor(p)} — and do it on ${otherChain} too when the protocol runs there.`,
+      cost: `about $${gas} of gas a week`,
       time: '10 minutes a week',
     },
     trendStep(p, capital),
@@ -681,6 +774,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot of the protocol.`,
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
+    },
+    {
+      text: `After ${hold} days, if ${p.name} has announced no token launch and no points program, unwind in one sitting: ${unwindFor(p)}. If it has announced one, keep the position and follow its own page.`,
+      cost: `about $${gas} of gas to unwind`,
+      time: '30 minutes',
     },
     {
       text: `Before you withdraw, open ${p.name}'s own points or rewards page and claim only from the link it publishes, never from a link in a chat or a search ad.`,
