@@ -133,6 +133,7 @@
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else if (key === 'sector') { av = a.sector_multiple; bv = b.sector_multiple; }
+      else if (key === 'farm') { av = a.plan_capital_usd; bv = b.plan_capital_usd; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -265,6 +266,7 @@
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
         )),
+        el('td', { class: 'num', text: '$' + r.plan_capital_usd + ' · ' + r.plan_days + 'd' }),
         el('td', null,
           el('span', { class: 'status pre', text: 'no token' }),
           r.on_watchlist ? el('span', { class: 'status watch', text: 'watchlist' }) : null
@@ -284,6 +286,7 @@
             sortHeader('age', 'Age'),
             sortHeader('sector', 'Sector x'),
             sortHeader('implied', 'Implied value'),
+            sortHeader('farm', 'Farm cost'),
             el('th', { scope: 'col', text: 'Token' })
           )),
           tbody
@@ -379,6 +382,16 @@
       el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
     ));
     var btSector = DATA.backtest ? (DATA.backtest.sectors || []).filter(function (s) { return s.category === row.category; })[0] : null;
+    var cal = DATA.calibration;
+    var globalAtTvl = cal.global_scale * Math.pow(row.tvl_usd, cal.beta - 1);
+    var sectorPeers = DATA.rows.filter(function (r) { return (r.category || 'Other') === (row.category || 'Other'); });
+    var sectorRank = sectorPeers.filter(function (r) { return r.rank < row.rank; }).length + 1;
+    var spread = DATA.backtest ? DATA.backtest.median_error_factor : null;
+    var rationale = row.sector_multiple < globalAtTvl * 0.95
+      ? 'below the global multiple at this TVL (x' + globalAtTvl.toFixed(3) + '), so the model prices it conservatively for its size'
+      : row.sector_multiple > globalAtTvl * 1.05
+        ? 'above the global multiple at this TVL (x' + globalAtTvl.toFixed(3) + '), so the model prices it generously for its size'
+        : 'in line with the global multiple at this TVL (x' + globalAtTvl.toFixed(3) + ')';
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
       el('div', { class: 'equation' },
@@ -389,9 +402,11 @@
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) })),
-        el('div', null, el('span', { text: 'Recomputed in this page' }), el('b', { class: 'num', text: fmtUsd(recomputed) }))
+        el('div', null, el('span', { text: 'Recomputed in this page' }), el('b', { class: 'num', text: fmtUsd(recomputed) })),
+        spread ? el('div', null, el('span', { text: 'Typical backtest spread' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd / spread) + ' – ' + fmtUsd(row.implied_value_usd * spread) })) : null,
+        el('div', null, el('span', { text: 'Sector rank' }), el('b', { class: 'num', text: sectorRank + ' of ' + sectorPeers.length }))
       ),
-      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (agree ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + (btSector ? ' In the leave-one-out backtest over the ' + btSector.n + ' trading protocols in ' + btSector.category + ', the model\'s median error was x' + btSector.median_error_factor.toFixed(1) + ', so read this value with that spread around it.' : '') + ' This is an estimate of what a token could be worth if the protocol\'s record stayed as it is — not a price, and not a prediction that a token launches.' })
+      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (agree ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' Its sector multiple (x' + row.sector_multiple.toFixed(3) + ') sits ' + rationale + ', and it ranks ' + sectorRank + ' of ' + sectorPeers.length + ' in ' + (row.category || 'Other') + ' on this board.' + (spread ? ' The spread above is the backtest\'s median error (x' + spread.toFixed(1) + ') applied both ways: the typical miss when the model prices a protocol that already trades, not a confidence interval.' : '') + (btSector ? ' In the leave-one-out backtest over the ' + btSector.n + ' trading protocols in ' + btSector.category + ', the model\'s median error was x' + btSector.median_error_factor.toFixed(1) + '.' : '') + ' This is an estimate of what a token could be worth if the protocol\'s record stayed as it is — not a price, and not a prediction that a token launches.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
