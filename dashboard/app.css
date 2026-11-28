@@ -230,7 +230,7 @@ dialog.detail::backdrop { background: rgba(2, 6, 12, 0.72); }
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 20px 0;
+  padding: 16px 20px 0;
   align-items: start;
 }
 .detail-head h2 { margin: 4px 0 2px; font-size: 21px; }
@@ -243,13 +243,13 @@ dialog.detail::backdrop { background: rgba(2, 6, 12, 0.72); }
   cursor: pointer;
   flex: none;
 }
-.detail-section { padding: 14px 20px 18px; border-top: 1px solid var(--line-soft); margin-top: 14px; }
+.detail-section { padding: 12px 20px 14px; border-top: 1px solid var(--line-soft); margin-top: 12px; }
 .detail-section h3 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .equation { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; }
-.equation > div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dashed var(--line-soft); padding: 5px 0; }
+.equation > div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dashed var(--line-soft); padding: 4px 0; }
 .equation span { color: var(--muted); }
 .steps { margin: 0; padding-left: 22px; }
-.steps li { margin-bottom: 12px; }
+.steps li { margin-bottom: 9px; }
 .steps li b { display: block; font-weight: 600; }
 .steps .cost { color: var(--muted); font-size: 13px; }
 .plan-total { margin: 0 0 12px; }
