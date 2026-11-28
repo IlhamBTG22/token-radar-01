@@ -15,21 +15,21 @@
 //
 // Implied value is calibrated from the snapshot itself, never from a list of
 // names. The protocols whose token already trades carry both a market cap and
-// a TVL, so each category's mcap/TVL ratio is a market fact: the median ratio
-// in a category is that sector's multiple, shrunk toward the global median
-// (prior weight 5) and clamped to [0.02, 2.0] so a thin category with one wild
-// outlier cannot set the price. The shrinkage is geometric (in log space),
-// because the ratios are multiplicative: one trading protocol at 400x mcap/TVL
-// must not pin its whole sector at the clamp. A token whose recorded market
-// cap is zero is dead, not priced, so it never enters the calibration. A
-// category with no trading protocol takes the global median. Then:
+// a TVL, and across them market cap grows slower than TVL: on log-log axes the
+// slope (beta) is about a half, fitted from those protocols by least squares.
+// Each category then takes a scale: the median of (log mcap - beta x log TVL)
+// over its trading protocols, shrunk toward the global median in log space
+// (prior weight 8) so a thin category with one wild outlier cannot set the
+// price. A token whose recorded market cap is zero is dead, not priced, so it
+// never enters the calibration. A category with no trading protocol takes the
+// global scale. Then:
 //
-//   sector   = calibrated multiple for the protocol's category
-//   base     = tvl_usd x sector
+//   base     = scale x tvl_usd^beta
+//   sector   = clamp(base / tvl_usd, 0.02, 2.0)   (the multiple at this TVL)
 //   growth   = clamp(change_7d, -60, 120) per cent (unreported: 0)
-//   growthMult = 1 + (growth / 100) x 0.5
-//   maturity = 0.7 + 0.3 x min(age_days, 1460) / 1460   (age unknown: 365)
-//   implied  = max(1, round(base x growthMult x maturity))
+//   growthMult = 1 + (growth / 100) x 0.25
+//   maturity = 0.7 + 0.3 x min(age_days, 1460) / 1460   (age unknown: snapshot median)
+//   implied  = max(1, round(tvl_usd x sector x growthMult x maturity))
 //
 // Age is the time since DefiLlama first listed the protocol: the record of how
 // long it has run with no token. Growth is capped because a 7-day jump of
@@ -74,35 +74,46 @@ export interface ModelConstants {
 }
 
 export const MODEL: ModelConstants = {
-  growth_weight: 0.5,
+  growth_weight: 0.25,
   growth_floor: -60,
   growth_cap: 120,
   maturity_floor: 0.7,
   maturity_range: 0.3,
   maturity_days: 1460,
   unknown_age_days: 365,
-  shrink_prior: 5,
+  shrink_prior: 8,
   multiple_floor: 0.02,
   multiple_cap: 2.0,
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-3-geometric';
+export const MODEL_VERSION = 'radar-4-powerlaw';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 30;
 
-/** One calibrated sector multiple: the category, how many trading protocols set it, and the multiple used. */
+/** The TVL at which the dashboard states each sector's multiple. */
+export const REFERENCE_TVL_USD = 100_000_000;
+
+/**
+ * One calibrated sector: the category, how many trading protocols set it, the
+ * sector's raw median mcap/TVL, its scale in base = scale x TVL^beta, and the
+ * multiple that scale gives at the reference TVL.
+ */
 export interface SectorMultiple {
   category: string;
   n: number;
   raw_median: number | null;
+  scale: number;
   multiple: number;
 }
 
-/** The calibration the dashboard shows: the global median and every sector multiple. */
+/** The calibration the dashboard shows: the fitted TVL exponent, the global scale and its multiple at the reference TVL, and every sector. */
 export interface Calibration {
-  global_median: number;
+  beta: number;
+  reference_tvl_usd: number;
+  global_scale: number;
+  global_multiple: number;
   sectors: SectorMultiple[];
 }
 
@@ -235,42 +246,65 @@ export function medianAgeDays(snapshot: Snapshot, model: ModelConstants = MODEL)
 }
 
 /**
- * The calibration: for every category with at least one token-trading protocol,
- * the median mcap/TVL of that category's trading protocols, shrunk toward the
- * global median and clamped. The shrinkage is geometric: the median and the
- * global median are averaged in log space, weighted by the count and the prior,
- * so one extreme ratio in a thin category moves the multiple by a factor, not
- * by an order of magnitude. A protocol whose recorded market cap is zero is a
- * dead token, not a price, and is left out. Categories with no trading protocol
- * are absent here and take the global median when scored.
+ * The calibration. Over the trading protocols, market cap grows slower than
+ * TVL: beta is the least-squares slope of log mcap on log TVL, clamped to
+ * [0.05, 1] so value always rises with TVL and never faster than it. Each
+ * category's scale is the median of (log mcap - beta x log TVL) over its
+ * trading protocols, shrunk toward the global median in log space (weighted
+ * by the count and the prior), so one extreme protocol in a thin category
+ * moves the scale by a factor, not by an order of magnitude. A protocol whose
+ * recorded market cap is zero is a dead token, not a price, and is left out.
+ * Categories with no trading protocol are absent here and take the global
+ * scale when scored. The stated multiple is the scale's multiple at the
+ * reference TVL, because under a power law the multiple depends on TVL.
  */
 export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Calibration {
   const trading = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
-  const ratios = trading.map((p) => p.mcap_usd! / p.tvl_usd);
-  const global = median(ratios);
-  const byCategory = new Map<string, number[]>();
-  for (const p of trading) {
-    const key = p.category ?? '(no category)';
-    const list = byCategory.get(key) ?? [];
-    list.push(p.mcap_usd! / p.tvl_usd);
-    byCategory.set(key, list);
+  const logTvl = trading.map((p) => Math.log(p.tvl_usd));
+  const logMcap = trading.map((p) => Math.log(p.mcap_usd!));
+  let beta = 1;
+  if (trading.length >= 2) {
+    const meanT = logTvl.reduce((a, b) => a + b, 0) / logTvl.length;
+    const meanM = logMcap.reduce((a, b) => a + b, 0) / logMcap.length;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < trading.length; i++) {
+      num += (logTvl[i]! - meanT) * (logMcap[i]! - meanM);
+      den += (logTvl[i]! - meanT) ** 2;
+    }
+    if (den > 0) beta = Math.min(1, Math.max(0.05, num / den));
   }
+  const resid = trading.map((p, i) => logMcap[i]! - beta * logTvl[i]!);
+  const globalA = median(resid);
+  const atReference = (a: number): number => Math.exp(a) * REFERENCE_TVL_USD ** (beta - 1);
+  const byCategory = new Map<string, { resid: number[]; ratios: number[] }>();
+  trading.forEach((p, i) => {
+    const key = p.category ?? '(no category)';
+    const entry = byCategory.get(key) ?? { resid: [], ratios: [] };
+    entry.resid.push(resid[i]!);
+    entry.ratios.push(p.mcap_usd! / p.tvl_usd);
+    byCategory.set(key, entry);
+  });
   const sectors: SectorMultiple[] = [...byCategory.entries()]
-    .map(([category, values]) => {
-      const raw = median(values);
-      const shrunk = Math.exp((values.length * Math.log(raw) + model.shrink_prior * Math.log(global)) / (values.length + model.shrink_prior));
-      const multiple = Math.min(model.multiple_cap, Math.max(model.multiple_floor, shrunk));
-      return { category, n: values.length, raw_median: round4(raw), multiple: round4(multiple) };
+    .map(([category, entry]) => {
+      const a = (entry.resid.length * median(entry.resid) + model.shrink_prior * globalA) / (entry.resid.length + model.shrink_prior);
+      return {
+        category,
+        n: entry.resid.length,
+        raw_median: round4(median(entry.ratios)),
+        scale: round4(Math.exp(a)),
+        multiple: round4(atReference(a)),
+      };
     })
     .sort((a, b) => b.multiple - a.multiple || (a.category < b.category ? -1 : 1));
-  return { global_median: round4(global), sectors };
+  return { beta: round4(beta), reference_tvl_usd: REFERENCE_TVL_USD, global_scale: round4(Math.exp(globalA)), global_multiple: round4(atReference(globalA)), sectors };
 }
 
-/** The sector multiple a protocol's category takes under a calibration. */
-export function sectorMultiple(category: string | null, calibration: Calibration): number {
+/** The sector scale a protocol's category takes under a calibration, with the fitted exponent. */
+export function sectorScale(category: string | null, calibration: Calibration): { scale: number; beta: number } {
   const key = category ?? '(no category)';
   const found = calibration.sectors.find((s) => s.category === key);
-  return found === undefined ? calibration.global_median : found.multiple;
+  return { scale: found === undefined ? calibration.global_scale : found.scale, beta: calibration.beta };
 }
 
 /** The multipliers and the implied value one protocol gets. */
@@ -282,7 +316,9 @@ export function impliedValue(
   unknownAge: number = model.unknown_age_days,
 ): { implied: number; sector: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
-  const sector = sectorMultiple(protocol.category, calibration);
+  const { scale, beta } = sectorScale(protocol.category, calibration);
+  const base = scale * protocol.tvl_usd ** beta;
+  const sector = round4(Math.min(model.multiple_cap, Math.max(model.multiple_floor, base / protocol.tvl_usd)));
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
