@@ -8,12 +8,17 @@
 // growth_multiplier x maturity_multiplier), where sector_multiple is the
 // category's calibrated multiple at this protocol's TVL. Market cap grows
 // slower than TVL, so the calibration fits a power law (scale x TVL^beta,
-// beta about a half) from the snapshot's own trading protocols, and the
-// multiple is that power law's value divided by TVL, clamped. Growth is the
-// clamped seven-day change, and maturity is the time the protocol has run
-// with no token. The page recomputes each row from those figures and checks
-// the number board.json carries, so the page's code and the board's data are
-// visibly the same arithmetic. No protocol name is special-cased anywhere.
+// beta about a half) from the snapshot's own trading protocols — beta by
+// least absolute deviations, each sector's scale a shrunk median, so no
+// single extreme protocol can tilt the fit — and the multiple is that power
+// law's value divided by TVL, clamped. Growth is the clamped seven-day
+// change, and maturity is the time the protocol has run with no token. The
+// page recomputes each row from those figures and checks the number
+// board.json carries, so the page's code and the board's data are visibly
+// the same arithmetic. The model panel also shows the model's own
+// leave-one-out backtest over the protocols that already trade: the same
+// calibration and pricing code, measured against the market caps the
+// snapshot records. No protocol name is special-cased anywhere.
 (function () {
   'use strict';
 
@@ -166,7 +171,16 @@
           '; the median row is ',
           el('b', { text: fmtUsd(medianValue) }),
           '.'
-        )
+        ),
+        DATA.backtest ? el('p', { class: 'lede-sum' },
+          'Backtested leave-one-out on the ',
+          el('b', { text: String(DATA.backtest.n) }),
+          ' protocols that already trade, the model prices the typical one within ',
+          el('b', { text: 'x' + DATA.backtest.median_error_factor.toFixed(1) }),
+          ' of its market cap, and ',
+          el('b', { text: Math.round(DATA.backtest.within_2x * 100) + '%' }),
+          ' of them within 2x.'
+        ) : null
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
@@ -304,6 +318,9 @@
   function modelPanel() {
     var m = DATA.model;
     var cal = DATA.calibration;
+    var bt = DATA.backtest || null;
+    var btBySector = {};
+    if (bt) bt.sectors.forEach(function (s) { btBySector[s.category] = s.median_error_factor; });
     var maxMult = cal.sectors.reduce(function (mx, s) { return Math.max(mx, s.multiple); }, 0.0001);
     var calRows = cal.sectors.map(function (s) {
       return el('tr', null,
@@ -313,7 +330,8 @@
         el('td', null, el('div', { class: 'implied' },
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(2, Math.round((s.multiple / maxMult) * 100)) + '%' })),
           el('span', { class: 'num', text: 'x' + s.multiple.toFixed(3) })
-        ))
+        )),
+        el('td', { class: 'num', text: btBySector[s.category] === undefined ? 'n/a' : 'x' + btBySector[s.category].toFixed(1) })
       );
     });
     return el('section', { class: 'panel model' },
@@ -322,7 +340,8 @@
       el('div', { class: 'formula' },
         'implied = round( scale_sector x tvl_usd^' + cal.beta + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') )'
       ),
-      el('p', { class: 'sub', text: 'Across the protocols whose token already trades, market cap grows slower than TVL: beta is the least-squares slope of log market cap on log TVL over those protocols, ' + cal.beta + ' on this snapshot. Each sector\'s scale is the median of (log mcap - beta x log TVL) over its trading protocols, shrunk in log space toward the global scale with prior weight ' + m.shrink_prior + ', so one wild protocol in a thin category moves the scale by a factor, not by an order of magnitude; a token recorded at zero market cap is dead, not priced, and never enters the calibration. The sector multiple a row shows is scale x TVL^beta / TVL at that row\'s own TVL, clamped to [' + m.multiple_floor + ', ' + m.multiple_cap + ']; the table below states each sector\'s multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' of TVL, where the global multiple is x' + cal.global_multiple.toFixed(3) + '. A category with no trading protocol takes the global scale. Age is the time since the protocol was first listed; an unlisted age takes the snapshot\'s median age of ' + (DATA.unknown_age_days || m.unknown_age_days) + ' days. Wrapped, staked and bridged products of tokens that already trade are kept out of the ranking entirely.' }),
+      el('p', { class: 'sub', text: 'Across the protocols whose token already trades, market cap grows slower than TVL: beta is the least-absolute-deviations slope of log market cap on log TVL over those protocols, ' + cal.beta + ' on this snapshot — a median-style fit, so a few extreme market caps cannot tilt it. Each sector\'s scale is the median of (log mcap - beta x log TVL) over its trading protocols, shrunk in log space toward the global scale with prior weight ' + m.shrink_prior + ', so one wild protocol in a thin category moves the scale by a factor, not by an order of magnitude; a token recorded at zero market cap is dead, not priced, and never enters the calibration. The sector multiple a row shows is scale x TVL^beta / TVL at that row\'s own TVL, clamped to [' + m.multiple_floor + ', ' + m.multiple_cap + ']; the table below states each sector\'s multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' of TVL, where the global multiple is x' + cal.global_multiple.toFixed(3) + '. A category with no trading protocol takes the global scale. Age is the time since the protocol was first listed; an unlisted age takes the snapshot\'s median age of ' + (DATA.unknown_age_days || m.unknown_age_days) + ' days. Wrapped, staked and bridged products of tokens that already trade are kept out of the ranking entirely.' }),
+      bt ? el('p', { class: 'sub', text: 'Backtest, leave-one-out: each of the ' + bt.n + ' trading protocols was priced by a calibration fitted without it, and the implied value compared with the market cap the snapshot records. The median error is x' + bt.median_error_factor.toFixed(1) + ' — the typical protocol is priced within a factor of ' + bt.median_error_factor.toFixed(1) + ' of its market cap — with ' + Math.round(bt.within_2x * 100) + '% within 2x, ' + Math.round(bt.within_4x * 100) + '% within 4x, and a rank correlation of ' + bt.spearman.toFixed(2) + ' between implied and actual value. The last column gives each sector\'s median backtest error where at least three trading protocols set it: the sectors the model prices best, and worst, on the snapshot\'s own evidence. Read every implied value with that spread in mind.' }) : null,
       el('div', { class: 'table-wrap sector-wrap' },
         el('table', null,
           el('caption', { class: 'sub', text: 'Calibrated sectors — all ' + cal.sectors.length + ' with trading protocols, strongest multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' TVL first.' }),
@@ -330,7 +349,8 @@
             el('th', { scope: 'col', text: 'Sector' }),
             el('th', { scope: 'col', text: 'Trading protocols' }),
             el('th', { scope: 'col', text: 'Median mcap/TVL' }),
-            el('th', { scope: 'col', text: 'Multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' TVL' })
+            el('th', { scope: 'col', text: 'Multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' TVL' }),
+            el('th', { scope: 'col', text: 'Backtest median error' })
           )),
           el('tbody', null, calRows)
         )
@@ -358,6 +378,7 @@
       ),
       el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
     ));
+    var btSector = DATA.backtest ? (DATA.backtest.sectors || []).filter(function (s) { return s.category === row.category; })[0] : null;
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
       el('div', { class: 'equation' },
@@ -370,7 +391,7 @@
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) })),
         el('div', null, el('span', { text: 'Recomputed in this page' }), el('b', { class: 'num', text: fmtUsd(recomputed) }))
       ),
-      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (agree ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate of what a token could be worth if the protocol\'s record stayed as it is — not a price, and not a prediction that a token launches.' })
+      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (agree ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + (btSector ? ' In the leave-one-out backtest over the ' + btSector.n + ' trading protocols in ' + btSector.category + ', the model\'s median error was x' + btSector.median_error_factor.toFixed(1) + ', so read this value with that spread around it.' : '') + ' This is an estimate of what a token could be worth if the protocol\'s record stayed as it is — not a price, and not a prediction that a token launches.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
