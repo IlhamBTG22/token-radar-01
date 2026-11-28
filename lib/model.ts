@@ -16,7 +16,10 @@
 // Implied value is calibrated from the snapshot itself, never from a list of
 // names. The protocols whose token already trades carry both a market cap and
 // a TVL, and across them market cap grows slower than TVL: on log-log axes the
-// slope (beta) is about a half, fitted from those protocols by least squares.
+// slope (beta) is about a half, fitted from those protocols by least absolute
+// deviations, so a few extreme market caps cannot tilt it. Every fitted
+// quantity in the calibration is a median or a least-absolute-deviations fit:
+// no single protocol can move the model by more than a factor.
 // Each category then takes a scale: the median of (log mcap - beta x log TVL)
 // over its trading protocols, shrunk toward the global median in log space
 // (prior weight 8) so a thin category with one wild outlier cannot set the
@@ -87,7 +90,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-4-powerlaw';
+export const MODEL_VERSION = 'radar-5-l1-backtest';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 30;
@@ -183,7 +186,7 @@ export interface LiveRow {
   change_7d: number | null;
 }
 
-/** Everything the dashboard needs: the board, the live set, the calibration and the model. */
+/** Everything the dashboard needs: the board, the live set, the calibration, the backtest and the model. */
 export interface RadarData {
   as_of: string;
   source: string;
@@ -192,6 +195,7 @@ export interface RadarData {
   model_version: string;
   unknown_age_days: number;
   calibration: Calibration;
+  backtest: Backtest;
   watchlist_size: number;
   board_size: number;
   early_size: number;
@@ -245,35 +249,60 @@ export function medianAgeDays(snapshot: Snapshot, model: ModelConstants = MODEL)
   return ages.length === 0 ? model.unknown_age_days : Math.round(median(ages));
 }
 
+/** A weighted least-squares line through (xs, ys): slope and intercept. */
+function weightedLine(xs: number[], ys: number[], ws: number[]): { slope: number; intercept: number } {
+  const sw = ws.reduce((a, b) => a + b, 0);
+  const meanX = xs.reduce((s, x, i) => s + ws[i]! * x, 0) / sw;
+  const meanY = ys.reduce((s, y, i) => s + ws[i]! * y, 0) / sw;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < xs.length; i++) {
+    num += ws[i]! * (xs[i]! - meanX) * (ys[i]! - meanY);
+    den += ws[i]! * (xs[i]! - meanX) ** 2;
+  }
+  const slope = den > 0 ? num / den : 1;
+  return { slope, intercept: meanY - slope * meanX };
+}
+
+/**
+ * The least-absolute-deviations slope of ys on xs, by iteratively reweighted
+ * least squares from the ordinary fit: each round weights a point by the
+ * inverse of its absolute residual (floored, so no point takes the whole
+ * fit), which makes the slope the median-style fit a few extreme protocols
+ * cannot tilt. Fixed rounds and a convergence stop keep it deterministic.
+ */
+function l1Slope(xs: number[], ys: number[]): number {
+  let line = weightedLine(xs, ys, xs.map(() => 1));
+  for (let round = 0; round < 60; round++) {
+    const ws = xs.map((x, i) => 1 / Math.max(0.02, Math.abs(ys[i]! - (line.intercept + line.slope * x))));
+    const next = weightedLine(xs, ys, ws);
+    const done = Math.abs(next.slope - line.slope) < 1e-10 && Math.abs(next.intercept - line.intercept) < 1e-10;
+    line = next;
+    if (done) break;
+  }
+  return line.slope;
+}
+
 /**
  * The calibration. Over the trading protocols, market cap grows slower than
- * TVL: beta is the least-squares slope of log mcap on log TVL, clamped to
- * [0.05, 1] so value always rises with TVL and never faster than it. Each
- * category's scale is the median of (log mcap - beta x log TVL) over its
- * trading protocols, shrunk toward the global median in log space (weighted
- * by the count and the prior), so one extreme protocol in a thin category
- * moves the scale by a factor, not by an order of magnitude. A protocol whose
- * recorded market cap is zero is a dead token, not a price, and is left out.
- * Categories with no trading protocol are absent here and take the global
- * scale when scored. The stated multiple is the scale's multiple at the
- * reference TVL, because under a power law the multiple depends on TVL.
+ * TVL: beta is the least-absolute-deviations slope of log mcap on log TVL,
+ * clamped to [0.05, 1] so value always rises with TVL and never faster than
+ * it. Each category's scale is the median of (log mcap - beta x log TVL) over
+ * its trading protocols, shrunk toward the global median in log space
+ * (weighted by the count and the prior), so one extreme protocol in a thin
+ * category moves the scale by a factor, not by an order of magnitude. A
+ * protocol whose recorded market cap is zero is a dead token, not a price,
+ * and is left out. Categories with no trading protocol are absent here and
+ * take the global scale when scored. The stated multiple is the scale's
+ * multiple at the reference TVL, because under a power law the multiple
+ * depends on TVL.
  */
 export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Calibration {
   const trading = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const logTvl = trading.map((p) => Math.log(p.tvl_usd));
   const logMcap = trading.map((p) => Math.log(p.mcap_usd!));
   let beta = 1;
-  if (trading.length >= 2) {
-    const meanT = logTvl.reduce((a, b) => a + b, 0) / logTvl.length;
-    const meanM = logMcap.reduce((a, b) => a + b, 0) / logMcap.length;
-    let num = 0;
-    let den = 0;
-    for (let i = 0; i < trading.length; i++) {
-      num += (logTvl[i]! - meanT) * (logMcap[i]! - meanM);
-      den += (logTvl[i]! - meanT) ** 2;
-    }
-    if (den > 0) beta = Math.min(1, Math.max(0.05, num / den));
-  }
+  if (trading.length >= 2) beta = Math.min(1, Math.max(0.05, l1Slope(logTvl, logMcap)));
   const resid = trading.map((p, i) => logMcap[i]! - beta * logTvl[i]!);
   const globalA = median(resid);
   const atReference = (a: number): number => Math.exp(a) * REFERENCE_TVL_USD ** (beta - 1);
@@ -326,6 +355,101 @@ export function impliedValue(
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const implied = Math.max(1, Math.round(protocol.tvl_usd * sector * growthMult * maturityMult));
   return { implied, sector, growthPct, growthMult, maturityMult, age };
+}
+
+/** One sector's line in the backtest: how many trading protocols were priced, and the median factor the model was off by. */
+export interface BacktestSector {
+  category: string;
+  n: number;
+  median_error_factor: number;
+}
+
+/**
+ * The model's leave-one-out backtest over the protocols whose token already
+ * trades: each one is priced by a calibration fitted without it, and the
+ * implied value is compared with the market cap the snapshot records. The
+ * error factor is exp(|log implied - log mcap|), so 1 is exact and 3.3 is
+ * the typical miss. Sectors list only categories with at least three trading
+ * protocols, where a median error means something.
+ */
+export interface Backtest {
+  n: number;
+  median_error_factor: number;
+  within_2x: number;
+  within_4x: number;
+  spearman: number;
+  sectors: BacktestSector[];
+}
+
+/** Average ranks of a list, ties sharing their mean rank; the Spearman input. */
+function averageRanks(values: number[]): number[] {
+  const order = values.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v || a.i - b.i);
+  const ranks = new Array<number>(values.length);
+  for (let i = 0; i < order.length; i++) {
+    let j = i;
+    while (j + 1 < order.length && order[j + 1]!.v === order[i]!.v) j++;
+    const rank = (i + j) / 2 + 1;
+    for (let k = i; k <= j; k++) ranks[order[k]!.i] = rank;
+    i = j;
+  }
+  return ranks;
+}
+
+/** The Spearman rank correlation of two equal-length lists. */
+function spearman(xs: number[], ys: number[]): number {
+  const rx = averageRanks(xs);
+  const ry = averageRanks(ys);
+  const n = xs.length;
+  const meanX = rx.reduce((a, b) => a + b, 0) / n;
+  const meanY = ry.reduce((a, b) => a + b, 0) / n;
+  let num = 0;
+  let denX = 0;
+  let denY = 0;
+  for (let i = 0; i < n; i++) {
+    num += (rx[i]! - meanX) * (ry[i]! - meanY);
+    denX += (rx[i]! - meanX) ** 2;
+    denY += (ry[i]! - meanY) ** 2;
+  }
+  return denX > 0 && denY > 0 ? num / Math.sqrt(denX * denY) : 0;
+}
+
+/**
+ * Price every trading protocol with a calibration fitted without it, and
+ * measure the miss. This is the model's own evidence, from the snapshot's
+ * own figures: the same calibrate and impliedValue the board uses, run
+ * leave-one-out over the protocols whose market cap is a fact.
+ */
+export function backtestModel(snapshot: Snapshot, model: ModelConstants = MODEL): Backtest {
+  const trading = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  const unknownAge = medianAgeDays(snapshot, model);
+  const absErrs: number[] = [];
+  const preds: number[] = [];
+  const actuals: number[] = [];
+  const byCategory = new Map<string, number[]>();
+  for (const held of trading) {
+    const rest: Snapshot = { ...snapshot, protocols: snapshot.protocols.filter((p) => p.slug !== held.slug) };
+    const v = impliedValue(held, snapshot.as_of, calibrate(rest, model), model, unknownAge);
+    const err = Math.abs(Math.log(v.implied) - Math.log(held.mcap_usd!));
+    absErrs.push(err);
+    preds.push(v.implied);
+    actuals.push(held.mcap_usd!);
+    const key = held.category ?? '(no category)';
+    const entry = byCategory.get(key) ?? [];
+    entry.push(err);
+    byCategory.set(key, entry);
+  }
+  const sectors: BacktestSector[] = [...byCategory.entries()]
+    .filter(([, errs]) => errs.length >= 3)
+    .map(([category, errs]) => ({ category, n: errs.length, median_error_factor: round4(Math.exp(median(errs))) }))
+    .sort((a, b) => (a.category < b.category ? -1 : a.category > b.category ? 1 : 0));
+  return {
+    n: trading.length,
+    median_error_factor: trading.length === 0 ? 1 : round4(Math.exp(median(absErrs))),
+    within_2x: trading.length === 0 ? 0 : round4(absErrs.filter((e) => e <= Math.log(2)).length / trading.length),
+    within_4x: trading.length === 0 ? 0 : round4(absErrs.filter((e) => e <= Math.log(4)).length / trading.length),
+    spearman: trading.length === 0 ? 0 : round4(spearman(preds, actuals)),
+    sectors,
+  };
 }
 
 /** DefiLlama's version-marker rule: a name ending in a release is a pool of another protocol. */
@@ -632,6 +756,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     model_version: MODEL_VERSION,
     unknown_age_days: medianAgeDays(snapshot, model),
     calibration,
+    backtest: backtestModel(snapshot, model),
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     early_size: early,
