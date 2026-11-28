@@ -14,12 +14,15 @@
 // WBTC is Bitcoin on Ethereum, not a protocol still to issue a token.
 //
 // Implied value is calibrated from the snapshot itself, never from a list of
-// names. The 129 protocols whose token already trades carry both a market cap
-// and a TVL, so each category's mcap/TVL ratio is a market fact: the median
-// ratio in a category is that sector's multiple, shrunk toward the global
-// median (prior weight 5) and clamped to [0.02, 2.0] so a thin category with
-// one wild outlier cannot set the price. A category with no trading protocol
-// takes the global median. Then:
+// names. The protocols whose token already trades carry both a market cap and
+// a TVL, so each category's mcap/TVL ratio is a market fact: the median ratio
+// in a category is that sector's multiple, shrunk toward the global median
+// (prior weight 5) and clamped to [0.02, 2.0] so a thin category with one wild
+// outlier cannot set the price. The shrinkage is geometric (in log space),
+// because the ratios are multiplicative: one trading protocol at 400x mcap/TVL
+// must not pin its whole sector at the clamp. A token whose recorded market
+// cap is zero is dead, not priced, so it never enters the calibration. A
+// category with no trading protocol takes the global median. Then:
 //
 //   sector   = calibrated multiple for the protocol's category
 //   base     = tvl_usd x sector
@@ -84,7 +87,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it. */
-export const MODEL_VERSION = 'radar-2-calibrated';
+export const MODEL_VERSION = 'radar-3-geometric';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 30;
@@ -153,6 +156,8 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   on_watchlist: boolean;
+  plan_capital_usd: number;
+  plan_days: number;
   farm_steps: string[];
 }
 
@@ -174,6 +179,7 @@ export interface RadarData {
   floor_usd: number;
   model: ModelConstants;
   model_version: string;
+  unknown_age_days: number;
   calibration: Calibration;
   watchlist_size: number;
   board_size: number;
@@ -216,13 +222,30 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 }
 
 /**
+ * The age a protocol with no listed_at takes: the snapshot's own median age
+ * over the protocols that do record one, so an unknown age is scored as a
+ * typical protocol, not an invented one. Falls back to the model's constant
+ * when no protocol records a listing date.
+ */
+export function medianAgeDays(snapshot: Snapshot, model: ModelConstants = MODEL): number {
+  const ages = snapshot.protocols
+    .map((p) => ageDays(snapshot.as_of, p.listed_at))
+    .filter((a): a is number => a !== null);
+  return ages.length === 0 ? model.unknown_age_days : Math.round(median(ages));
+}
+
+/**
  * The calibration: for every category with at least one token-trading protocol,
  * the median mcap/TVL of that category's trading protocols, shrunk toward the
- * global median and clamped. Categories with no trading protocol are absent
- * here and take the global median when scored.
+ * global median and clamped. The shrinkage is geometric: the median and the
+ * global median are averaged in log space, weighted by the count and the prior,
+ * so one extreme ratio in a thin category moves the multiple by a factor, not
+ * by an order of magnitude. A protocol whose recorded market cap is zero is a
+ * dead token, not a price, and is left out. Categories with no trading protocol
+ * are absent here and take the global median when scored.
  */
 export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Calibration {
-  const trading = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.tvl_usd > 0);
+  const trading = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
   const ratios = trading.map((p) => p.mcap_usd! / p.tvl_usd);
   const global = median(ratios);
   const byCategory = new Map<string, number[]>();
@@ -235,7 +258,7 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
   const sectors: SectorMultiple[] = [...byCategory.entries()]
     .map(([category, values]) => {
       const raw = median(values);
-      const shrunk = (values.length * raw + model.shrink_prior * global) / (values.length + model.shrink_prior);
+      const shrunk = Math.exp((values.length * Math.log(raw) + model.shrink_prior * Math.log(global)) / (values.length + model.shrink_prior));
       const multiple = Math.min(model.multiple_cap, Math.max(model.multiple_floor, shrunk));
       return { category, n: values.length, raw_median: round4(raw), multiple: round4(multiple) };
     })
@@ -256,13 +279,14 @@ export function impliedValue(
   asOf: string,
   calibration: Calibration,
   model: ModelConstants = MODEL,
+  unknownAge: number = model.unknown_age_days,
 ): { implied: number; sector: number; growthPct: number; growthMult: number; maturityMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const sector = sectorMultiple(protocol.category, calibration);
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
-  const ageForModel = age ?? model.unknown_age_days;
+  const ageForModel = age ?? unknownAge;
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const implied = Math.max(1, Math.round(protocol.tvl_usd * sector * growthMult * maturityMult));
   return { implied, sector, growthPct, growthMult, maturityMult, age };
@@ -318,8 +342,9 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
 
+  const unknownAge = medianAgeDays(snapshot, model);
   const scored = [...chosen.values()].map((p) => {
-    const v = impliedValue(p, snapshot.as_of, calibration, model);
+    const v = impliedValue(p, snapshot.as_of, calibration, model, unknownAge);
     return { p, ...v };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
@@ -363,11 +388,15 @@ function chainOf(p: SnapshotProtocol): string {
 }
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
-function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
-  if (p.tvl_usd >= 1_000_000_000) return 150;
-  if (p.tvl_usd >= 100_000_000) return 100;
+function capitalForTvl(tvlUsd: number): number {
+  if (tvlUsd >= 5_000_000_000) return 250;
+  if (tvlUsd >= 1_000_000_000) return 150;
+  if (tvlUsd >= 100_000_000) return 100;
   return 50;
+}
+
+function capitalFor(p: SnapshotProtocol): number {
+  return capitalForTvl(p.tvl_usd);
 }
 
 /** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
@@ -415,10 +444,50 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
   return `Make a second deposit of $${small} into ${name} on ${chain} a week later, so the wallet shows repeat use.`;
 }
 
+/** A seven-day change as signed text, one decimal. */
+function pctText(change: number): string {
+  const sign = change > 0 ? '+' : '';
+  return `${sign}${change.toFixed(1)}%`;
+}
+
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time.
+ * The trend step: what the protocol's own seven-day TVL change says about
+ * sizing the position, in the snapshot's own figures.
+ */
+function trendStep(p: SnapshotProtocol, capital: number): FarmStep {
+  const change = p.change_7d;
+  if (change === null) {
+    return {
+      text: `The snapshot reports no seven-day change for ${p.name}; check its TVL trend on its own page before adding to the $${capital} position.`,
+      cost: 'no extra capital',
+      time: '5 minutes a week',
+    };
+  }
+  if (change <= -20) {
+    return {
+      text: `TVL fell ${pctText(change)} in seven days; start with half the position, $${Math.round(capital / 2)}, and add the rest only if the fall stops.`,
+      cost: `half the $${capital} until the trend steadies`,
+      time: '5 minutes a week',
+    };
+  }
+  if (change >= 20) {
+    return {
+      text: `TVL rose ${pctText(change)} in seven days; do not chase it — keep the planned $${capital} and let the position season.`,
+      cost: 'no extra capital',
+      time: '5 minutes a week',
+    };
+  }
+  return {
+    text: `TVL moved ${pctText(change)} in seven days; re-check the trend weekly and keep the $${capital} position while it stays within 20% either way.`,
+    cost: 'no extra capital',
+    time: '5 minutes a week',
+  };
+}
+
+/**
+ * A protocol's farm plan: eight steps, each an action with a cost and a time.
  * The plan is derived from the protocol's own record (category, chains, TVL,
- * age), never from a hand-written list of names.
+ * age, seven-day change), never from a hand-written list of names.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
@@ -447,6 +516,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
+    trendStep(p, capital),
     {
       text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot of the protocol.`,
       cost: `the $${capital} stays in the position`,
@@ -489,6 +559,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 
 /** A board row's compact form for data.js, with the board's own farm plan. */
 export function radarRow(row: BoardRow, onWatchlist: boolean): RadarRow {
+  const capital = capitalForTvl(row.tvl_usd);
   return {
     rank: row.rank,
     slug: row.slug,
@@ -505,6 +576,8 @@ export function radarRow(row: BoardRow, onWatchlist: boolean): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     on_watchlist: onWatchlist,
+    plan_capital_usd: capital + Math.max(10, Math.round(capital / 5)),
+    plan_days: holdDaysFor(row.age_days),
     farm_steps: row.farm_steps,
   };
 }
@@ -521,6 +594,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     floor_usd: snapshot.floor_usd,
     model,
     model_version: MODEL_VERSION,
+    unknown_age_days: medianAgeDays(snapshot, model),
     calibration,
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
