@@ -6,12 +6,14 @@
 //
 // The model, in one place: implied = round(tvl_usd x sector_multiple x
 // growth_multiplier x maturity_multiplier), where sector_multiple is the
-// category's calibrated mcap/TVL multiple from the snapshot's own trading
-// protocols, growth is the clamped seven-day change, and maturity is the time
-// the protocol has run with no token. The page recomputes each row from those
-// figures and checks the number board.json carries, so the page's code and
-// the board's data are visibly the same arithmetic. No protocol name is
-// special-cased anywhere.
+// category's calibrated multiple at this protocol's TVL. Market cap grows
+// slower than TVL, so the calibration fits a power law (scale x TVL^beta,
+// beta about a half) from the snapshot's own trading protocols, and the
+// multiple is that power law's value divided by TVL, clamped. Growth is the
+// clamped seven-day change, and maturity is the time the protocol has run
+// with no token. The page recomputes each row from those figures and checks
+// the number board.json carries, so the page's code and the board's data are
+// visibly the same arithmetic. No protocol name is special-cased anywhere.
 (function () {
   'use strict';
 
@@ -291,7 +293,7 @@
     return el('div', { class: 'panel' },
       el('div', { class: 'table-wrap' },
         el('table', null,
-          el('caption', { class: 'sub', text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking — and their mcap/TVL ratios are what calibrate it.' }),
+          el('caption', { class: 'sub', text: 'Token live: these protocols already trade, so their market cap is a fact, not a model. They are set aside from the pre-token ranking — and their market caps against their TVLs are what calibrate it.' }),
           el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Status' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }), el('th', { scope: 'col', text: 'Token' }))),
           tbody
         )
@@ -318,17 +320,17 @@
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd x sector_multiple x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') )'
+        'implied = round( scale_sector x tvl_usd^' + cal.beta + ' x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') )'
       ),
-      el('p', { class: 'sub', text: 'Sector multiple: the median mcap/TVL of the token-trading protocols in the same category, shrunk geometrically (in log space) toward the global median of x' + cal.global_median.toFixed(3) + ' with prior weight ' + m.shrink_prior + ', and clamped to [' + m.multiple_floor + ', ' + m.multiple_cap + ']. Geometric shrinkage means one wild ratio in a thin category moves the multiple by a factor, not by an order of magnitude; a token recorded at zero market cap is dead, not priced, and never enters the calibration. A category with no trading protocol takes the global median. Age is the time since the protocol was first listed; an unlisted age takes the snapshot\'s median age of ' + (DATA.unknown_age_days || m.unknown_age_days) + ' days. Wrapped, staked and bridged products of tokens that already trade are kept out of the ranking entirely.' }),
+      el('p', { class: 'sub', text: 'Across the protocols whose token already trades, market cap grows slower than TVL: beta is the least-squares slope of log market cap on log TVL over those protocols, ' + cal.beta + ' on this snapshot. Each sector\'s scale is the median of (log mcap - beta x log TVL) over its trading protocols, shrunk in log space toward the global scale with prior weight ' + m.shrink_prior + ', so one wild protocol in a thin category moves the scale by a factor, not by an order of magnitude; a token recorded at zero market cap is dead, not priced, and never enters the calibration. The sector multiple a row shows is scale x TVL^beta / TVL at that row\'s own TVL, clamped to [' + m.multiple_floor + ', ' + m.multiple_cap + ']; the table below states each sector\'s multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' of TVL, where the global multiple is x' + cal.global_multiple.toFixed(3) + '. A category with no trading protocol takes the global scale. Age is the time since the protocol was first listed; an unlisted age takes the snapshot\'s median age of ' + (DATA.unknown_age_days || m.unknown_age_days) + ' days. Wrapped, staked and bridged products of tokens that already trade are kept out of the ranking entirely.' }),
       el('div', { class: 'table-wrap sector-wrap' },
         el('table', null,
-          el('caption', { class: 'sub', text: 'Calibrated sector multiples — all ' + cal.sectors.length + ' sectors with trading protocols, strongest first.' }),
+          el('caption', { class: 'sub', text: 'Calibrated sectors — all ' + cal.sectors.length + ' with trading protocols, strongest multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' TVL first.' }),
           el('thead', null, el('tr', null,
             el('th', { scope: 'col', text: 'Sector' }),
             el('th', { scope: 'col', text: 'Trading protocols' }),
             el('th', { scope: 'col', text: 'Median mcap/TVL' }),
-            el('th', { scope: 'col', text: 'Multiple used' })
+            el('th', { scope: 'col', text: 'Multiple at ' + fmtUsd(cal.reference_tvl_usd) + ' TVL' })
           )),
           el('tbody', null, calRows)
         )
